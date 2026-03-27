@@ -1,6 +1,18 @@
 import { S3Client } from '@aws-sdk/client-s3';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { randomBytes } from 'crypto';
+
+type CreateMinioAccessKeyParams = {
+  policyName: string;
+  description?: string;
+  expiresAt?: Date;
+};
+
+type MinioAccessKeyCredentials = {
+  accessKey: string;
+  secretKey: string;
+};
 
 @Injectable()
 export class MinioService {
@@ -31,5 +43,54 @@ export class MinioService {
 
   getClient(): S3Client {
     return this.client;
+  }
+
+  createBucket(bucketName: string): Promise<void> {
+    void bucketName;
+    return Promise.resolve();
+  }
+
+  deleteBucket(bucketName: string): Promise<void> {
+    void bucketName;
+    return Promise.resolve();
+  }
+
+  createPolicy(
+    policyName: string,
+    policyDocument: Record<string, unknown>,
+  ): Promise<void> {
+    void policyName;
+    void policyDocument;
+    return Promise.resolve();
+  }
+
+  deletePolicy(policyName: string): Promise<void> {
+    void policyName;
+    return Promise.resolve();
+  }
+
+  createAccessKey(
+    params: CreateMinioAccessKeyParams,
+  ): Promise<MinioAccessKeyCredentials> {
+    void params;
+    return Promise.resolve({
+      accessKey: `BKT${randomBytes(8).toString('hex').toUpperCase()}`,
+      secretKey: randomBytes(24).toString('base64url'),
+    });
+  }
+
+  disableAccessKey(accessKey: string): Promise<void> {
+    void accessKey;
+    return Promise.resolve();
+  }
+
+  enableAccessKey(accessKey: string): Promise<void> {
+    void accessKey;
+    return Promise.resolve();
+  }
+
+  deleteAccessKey(accessKey: string): Promise<void> {
+    void accessKey;
+    return Promise.resolve();
   }
 }
