@@ -1,24 +1,42 @@
+/**
+ * Encrypt / Decrypt payloads compatible with madmin-go's EncryptData / DecryptData.
+ *
+ * madmin-go uses github.com/secure-io/sio-go (NOT github.com/minio/sio DARE format).
+ *
+ * Wire format produced by EncryptData:
+ *   salt(32) || AEAD_ID(1) || nonce(8) || sio-go encrypted chunks
+ *
+ * sio-go stream encryption (for AES-256-GCM):
+ *   - BufSize = 16384 (1 << 14)
+ *   - NonceSize = cipher.NonceSize() - 4 = 12 - 4 = 8
+ *   - Nonce construction: base_nonce(12) = streamNonce(8) + seqNum(4, LE)
+ *   - seqNum 0 is used to compute the associated data tag:
+ *       ad = [0x00] + AEAD.Seal(nonce_0, empty, userAssociatedData)
+ *       (userAssociatedData = nil for madmin-go)
+ *   - seqNum 1+ are used for data chunks
+ *   - Non-final chunks use ad[0] = 0x00
+ *   - Final chunk (via Close()) uses ad[0] = 0x80
+ *   - Each chunk output: ciphertext(bufSize) + tag(16)
+ *   - Final chunk output: ciphertext(remaining) + tag(16)
+ */
 import * as crypto from 'crypto';
 import * as argon2 from 'argon2';
 import { AeadId } from './minio-admin.types';
 
 const SALT_LENGTH = 32;
 const KEY_LENGTH = 32; // 256 bits
+const NONCE_SIZE = 12; // AES-256-GCM nonce
+const STREAM_NONCE_SIZE = 8; // sio-go NonceSize = NONCE_SIZE - 4
+const TAG_SIZE = 16; // AES-256-GCM auth tag
+const BUF_SIZE = 1 << 14; // 16384, sio-go default BufSize
 
 // Argon2id params matching madmin-go defaults
 const ARGON2_TIME = 1;
-const ARGON2_MEMORY = 65536; // 64 KB
+const ARGON2_MEMORY = 65536; // 64 KiB
 const ARGON2_PARALLELISM = 4;
-
-// sio-go v2 constants
-const SIO_MAX_PAYLOAD_PER_PACKAGE = 65536;
-const SIO_NONCE_SIZE = 8;
-const AES_GCM_NONCE_SIZE = 12;
-const AES_GCM_TAG_SIZE = 16;
 
 /**
  * Derive a 256-bit encryption key from password + salt using Argon2id.
- * Matches madmin-go EncryptData behavior.
  */
 async function deriveKey(password: string, salt: Buffer): Promise<Buffer> {
   const key = await argon2.hash(password, {
@@ -34,32 +52,42 @@ async function deriveKey(password: string, salt: Buffer): Promise<Buffer> {
 }
 
 /**
- * Build the 12-byte GCM nonce from a sio-go style 8-byte sequence nonce.
- * sio-go v2: the AEAD nonce is constructed by placing the 8-byte
- * sequence nonce in the first 8 bytes of a 12-byte buffer, leaving
- * the last 4 bytes as zero.
+ * Build a 12-byte GCM nonce from the 8-byte stream nonce + 4-byte LE sequence number.
  */
-function buildGcmNonce(sequenceNonce: Buffer): Buffer {
-  const nonce = Buffer.alloc(AES_GCM_NONCE_SIZE, 0);
-  sequenceNonce.copy(nonce, 0, 0, SIO_NONCE_SIZE);
+function buildNonce(streamNonce: Buffer, seqNum: number): Buffer {
+  const nonce = Buffer.alloc(NONCE_SIZE);
+  streamNonce.copy(nonce, 0, 0, STREAM_NONCE_SIZE);
+  nonce.writeUInt32LE(seqNum, 8);
   return nonce;
 }
 
 /**
- * Build associated data for sio-go package authentication.
- * Format: 1 byte (0x80 for final package, 0x00 for non-final)
+ * Compute the sio-go associated data used for all data chunks.
+ *
+ * sio-go EncryptWriter constructor:
+ *   nextNonce (seqNum=0) → seal empty plaintext with userAD=nil
+ *   ad = [0x00] + tag(16)
  */
-function buildAad(isFinal: boolean): Buffer {
-  return Buffer.from([isFinal ? 0x80 : 0x00]);
+function computeAssociatedData(
+  key: Buffer,
+  streamNonce: Buffer,
+): { nonFinalAD: Buffer; finalAD: Buffer } {
+  const nonce0 = buildNonce(streamNonce, 0);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce0);
+  cipher.setAAD(Buffer.alloc(0)); // userAssociatedData = nil
+  cipher.update(Buffer.alloc(0)); // encrypt empty
+  cipher.final();
+  const adTag = cipher.getAuthTag();
+
+  const nonFinalAD = Buffer.concat([Buffer.from([0x00]), adTag]);
+  const finalAD = Buffer.concat([Buffer.from([0x80]), adTag]);
+  return { nonFinalAD, finalAD };
 }
 
 /**
- * Encrypt data matching madmin-go EncryptData wire format.
+ * Encrypt data compatible with madmin-go EncryptData.
  *
- * Wire format: salt(32) || AEAD_ID(1) || sio_packages
- * Each sio package: sequence_nonce(8) || ciphertext || tag(16)
- *
- * For payloads under 64KB (our use case), there is exactly one package.
+ * Wire format: salt(32) || aeadId(1) || streamNonce(8) || encrypted_chunks
  */
 export async function encryptData(
   password: string,
@@ -67,50 +95,68 @@ export async function encryptData(
 ): Promise<Buffer> {
   const salt = crypto.randomBytes(SALT_LENGTH);
   const key = await deriveKey(password, salt);
+  const streamNonce = crypto.randomBytes(STREAM_NONCE_SIZE);
   const aeadId = AeadId.AES_256_GCM;
 
-  if (plaintext.length > SIO_MAX_PAYLOAD_PER_PACKAGE) {
-    throw new Error(
-      `Payload too large for single-package encryption: ${plaintext.length} bytes`,
-    );
+  const { nonFinalAD, finalAD } = computeAssociatedData(key, streamNonce);
+
+  const chunks: Buffer[] = [];
+  let offset = 0;
+  // seqNum starts at 1 (seqNum 0 was used for AD computation in constructor)
+  let seqNum = 1;
+
+  while (offset < plaintext.length) {
+    const remaining = plaintext.length - offset;
+    const chunkSize = Math.min(remaining, BUF_SIZE);
+    const isFinal = offset + chunkSize >= plaintext.length;
+    const chunk = plaintext.subarray(offset, offset + chunkSize);
+
+    const nonce = buildNonce(streamNonce, seqNum);
+    const ad = isFinal ? finalAD : nonFinalAD;
+
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce);
+    cipher.setAAD(ad);
+    const encrypted = Buffer.concat([cipher.update(chunk), cipher.final()]);
+    const tag = cipher.getAuthTag();
+
+    chunks.push(encrypted, tag);
+    offset += chunkSize;
+    seqNum++;
   }
 
-  // sio-go v2 sequence nonce starts at 0 for first (and only) package
-  const sequenceNonce = Buffer.alloc(SIO_NONCE_SIZE, 0);
-  const gcmNonce = buildGcmNonce(sequenceNonce);
-  const aad = buildAad(true); // single package = final
+  // Handle empty plaintext — still need a final empty chunk
+  if (plaintext.length === 0) {
+    const nonce = buildNonce(streamNonce, seqNum);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce);
+    cipher.setAAD(finalAD);
+    cipher.update(Buffer.alloc(0));
+    cipher.final();
+    const tag = cipher.getAuthTag();
+    chunks.push(tag);
+  }
 
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, gcmNonce);
-  cipher.setAAD(aad);
-  const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-  const tag = cipher.getAuthTag();
-
-  // Wire format: salt || aeadId || sequenceNonce || encrypted || tag
   return Buffer.concat([
     salt,
     Buffer.from([aeadId]),
-    sequenceNonce,
-    encrypted,
-    tag,
+    streamNonce,
+    ...chunks,
   ]);
 }
 
 /**
- * Decrypt data matching madmin-go DecryptData wire format.
+ * Decrypt data compatible with madmin-go DecryptData.
+ *
+ * Wire format: salt(32) || aeadId(1) || streamNonce(8) || encrypted_chunks
  */
 export async function decryptData(
   password: string,
   ciphertext: Buffer,
 ): Promise<Buffer> {
-  if (
-    ciphertext.length <
-    SALT_LENGTH + 1 + SIO_NONCE_SIZE + AES_GCM_TAG_SIZE
-  ) {
+  if (ciphertext.length < SALT_LENGTH + 1 + STREAM_NONCE_SIZE + TAG_SIZE) {
     throw new Error('Ciphertext too short');
   }
 
   let offset = 0;
-
   const salt = ciphertext.subarray(offset, offset + SALT_LENGTH);
   offset += SALT_LENGTH;
 
@@ -123,30 +169,40 @@ export async function decryptData(
     );
   }
 
+  const streamNonce = ciphertext.subarray(offset, offset + STREAM_NONCE_SIZE);
+  offset += STREAM_NONCE_SIZE;
+
   const key = await deriveKey(password, salt);
+  const { nonFinalAD, finalAD } = computeAssociatedData(key, streamNonce);
 
-  const sequenceNonce = ciphertext.subarray(offset, offset + SIO_NONCE_SIZE);
-  offset += SIO_NONCE_SIZE;
+  const encryptedData = ciphertext.subarray(offset);
+  const chunkCiphertextSize = BUF_SIZE + TAG_SIZE;
 
-  const encryptedWithTag = ciphertext.subarray(offset);
-  const encryptedData = encryptedWithTag.subarray(
-    0,
-    encryptedWithTag.length - AES_GCM_TAG_SIZE,
-  );
-  const tag = encryptedWithTag.subarray(
-    encryptedWithTag.length - AES_GCM_TAG_SIZE,
-  );
+  const plaintextChunks: Buffer[] = [];
+  let seqNum = 1;
+  let pos = 0;
 
-  const gcmNonce = buildGcmNonce(sequenceNonce);
-  const aad = buildAad(true);
+  while (pos < encryptedData.length) {
+    const remaining = encryptedData.length - pos;
+    const isFinal = remaining <= chunkCiphertextSize;
+    const chunkLen = isFinal ? remaining : chunkCiphertextSize;
+    const chunk = encryptedData.subarray(pos, pos + chunkLen);
 
-  const decipher = crypto.createDecipheriv('aes-256-gcm', key, gcmNonce);
-  decipher.setAAD(aad);
-  decipher.setAuthTag(tag);
+    const ct = chunk.subarray(0, chunk.length - TAG_SIZE);
+    const tag = chunk.subarray(chunk.length - TAG_SIZE);
 
-  const decrypted = Buffer.concat([
-    decipher.update(encryptedData),
-    decipher.final(),
-  ]);
-  return decrypted;
+    const nonce = buildNonce(streamNonce, seqNum);
+    const ad = isFinal ? finalAD : nonFinalAD;
+
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, nonce);
+    decipher.setAAD(ad);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(ct), decipher.final()]);
+    plaintextChunks.push(decrypted);
+
+    pos += chunkLen;
+    seqNum++;
+  }
+
+  return Buffer.concat(plaintextChunks);
 }

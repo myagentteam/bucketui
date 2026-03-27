@@ -1,13 +1,4 @@
-import { SignatureV4 } from '@aws-sdk/signature-v4';
-import { Hash } from '@smithy/hash-node';
-
-/** SHA-256 hash constructor compatible with @aws-sdk/signature-v4 */
-class Sha256 extends Hash {
-  constructor() {
-    super('sha256');
-  }
-}
-import { HttpRequest } from '@smithy/protocol-http';
+import * as crypto from 'crypto';
 import * as http from 'http';
 import * as https from 'https';
 import { encryptData, decryptData } from './minio-admin.crypto';
@@ -32,20 +23,9 @@ const HEALTH_PREFIX = '/minio/health';
 export class MinioAdminClient {
   private config: MinioAdminConfig;
   private apiVersion: AdminApiVersion = 'v4';
-  private signer: SignatureV4;
 
   constructor(config: MinioAdminConfig) {
     this.config = config;
-    this.signer = new SignatureV4({
-      credentials: {
-        accessKeyId: config.accessKey,
-        secretAccessKey: config.secretKey,
-        sessionToken: config.sessionToken,
-      },
-      region: config.region || '',
-      service: 's3',
-      sha256: Sha256,
-    });
   }
 
   getBaseUrl(): string {
@@ -242,44 +222,110 @@ export class MinioAdminClient {
   }
 
   // =====================================================
-  // Internal: Raw HTTP with SigV4 signing
+  // Internal: Manual SigV4 signing (compatible with MinIO admin API)
   // =====================================================
 
-  private async signedRequest(
+  private static sha256hex(data: Buffer | string): string {
+    return crypto.createHash('sha256').update(data).digest('hex');
+  }
+
+  private static hmacSha256(key: Buffer | string, data: string): Buffer {
+    return crypto.createHmac('sha256', key).update(data).digest();
+  }
+
+  private static getSigningKey(
+    secretKey: string,
+    dateStamp: string,
+    region: string,
+    service: string,
+  ): Buffer {
+    const kDate = MinioAdminClient.hmacSha256('AWS4' + secretKey, dateStamp);
+    const kRegion = MinioAdminClient.hmacSha256(kDate, region);
+    const kService = MinioAdminClient.hmacSha256(kRegion, service);
+    return MinioAdminClient.hmacSha256(kService, 'aws4_request');
+  }
+
+  private signedRequest(
     method: string,
     path: string,
     body?: Buffer | null,
     extraHeaders?: Record<string, string>,
   ): Promise<RawResponse> {
-    const [hostname, portStr] = this.config.endpoint.split(':');
-    const port = portStr
-      ? parseInt(portStr, 10)
-      : this.config.useSSL
-        ? 443
-        : 80;
     const bodyContent = body || Buffer.alloc(0);
+    const host = this.config.endpoint;
+    const region = this.config.region || 'us-east-1';
+    const service = 's3';
 
-    const request = new HttpRequest({
+    const now = new Date();
+    const amzDate = now.toISOString().replace(/[-:]/g, '').replace(/\.[0-9]+Z/, 'Z');
+    const dateStamp = amzDate.substring(0, 8);
+
+    const bodyHash = MinioAdminClient.sha256hex(bodyContent);
+
+    // Collect headers to sign
+    const headersToSign: Record<string, string> = {
+      host,
+      'x-amz-content-sha256': bodyHash,
+      'x-amz-date': amzDate,
+    };
+
+    if (this.config.sessionToken) {
+      headersToSign['x-amz-security-token'] = this.config.sessionToken;
+    }
+
+    if (extraHeaders) {
+      for (const [k, v] of Object.entries(extraHeaders)) {
+        headersToSign[k.toLowerCase()] = v;
+      }
+    }
+
+    const sortedKeys = Object.keys(headersToSign).sort();
+    const canonicalHeaders =
+      sortedKeys.map((k) => `${k}:${headersToSign[k].trim()}`).join('\n') + '\n';
+    const signedHeaders = sortedKeys.join(';');
+
+    const [pathPart, queryPart] = path.split('?');
+    const canonicalQueryString = queryPart || '';
+
+    const canonicalRequest = [
       method,
-      protocol: this.config.useSSL ? 'https:' : 'http:',
-      hostname,
-      port,
-      path,
-      headers: {
-        host: this.config.endpoint,
-        'content-length': bodyContent.length.toString(),
-        ...extraHeaders,
-      },
-      body: bodyContent,
-    });
+      pathPart,
+      canonicalQueryString,
+      canonicalHeaders,
+      signedHeaders,
+      bodyHash,
+    ].join('\n');
 
-    const signed = await this.signer.sign(request);
-    return this.rawRequest(
-      signed.method,
-      signed.path,
-      bodyContent,
-      signed.headers as Record<string, string>,
+    const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
+    const stringToSign = [
+      'AWS4-HMAC-SHA256',
+      amzDate,
+      credentialScope,
+      MinioAdminClient.sha256hex(canonicalRequest),
+    ].join('\n');
+
+    const signingKey = MinioAdminClient.getSigningKey(
+      this.config.secretKey,
+      dateStamp,
+      region,
+      service,
     );
+    const signature = crypto
+      .createHmac('sha256', signingKey)
+      .update(stringToSign)
+      .digest('hex');
+
+    const authorization =
+      `AWS4-HMAC-SHA256 Credential=${this.config.accessKey}/${credentialScope}` +
+      `, SignedHeaders=${signedHeaders}, Signature=${signature}`;
+
+    const allHeaders: Record<string, string> = {
+      ...headersToSign,
+      Authorization: authorization,
+      'content-length': bodyContent.length.toString(),
+    };
+
+    return this.rawRequest(method, path, bodyContent, allHeaders);
   }
 
   private rawRequest(
