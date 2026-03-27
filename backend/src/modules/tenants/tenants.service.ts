@@ -133,6 +133,13 @@ export class TenantsService {
       await this.minioService.createBucket(bucket.bucketName);
       bucketCreated = true;
 
+      if (tenant.quotaBytes) {
+        await this.minioService.setBucketQuota(
+          bucket.bucketName,
+          parseInt(tenant.quotaBytes, 10),
+        );
+      }
+
       await this.minioService.createPolicy(
         policyName,
         policyTemplate.policyDocument,
