@@ -1,0 +1,19 @@
+# docker-compose.test.yml
+# MinIO test container for integration/contract tests
+# Usage: docker compose -f docker-compose.test.yml up -d
+services:
+  minio:
+    image: minio/minio:latest
+    container_name: bucketui-test-minio
+    ports:
+      - "9100:9000"
+      - "9101:9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    command: server /data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
