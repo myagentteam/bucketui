@@ -169,7 +169,11 @@ export class MinioAdminClient {
   async updateServiceAccount(req: UpdateServiceAccountRequest): Promise<void> {
     const plaintext = Buffer.from(JSON.stringify(req));
     const encrypted = await encryptData(this.config.secretKey, plaintext);
-    await this.adminRequest('POST', '/update-service-account', encrypted);
+    await this.adminRequest(
+      'POST',
+      `/update-service-account?accessKey=${encodeURIComponent(req.accessKey)}`,
+      encrypted,
+    );
   }
 
   // =====================================================
