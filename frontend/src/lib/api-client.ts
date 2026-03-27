@@ -4,10 +4,16 @@ import type {
   Tenant,
   Bucket,
   AccessKey,
+  CreateAccessKeyInput,
+  CreateAccessKeyResponse,
   AuditLog,
   DashboardStats,
   StorageTrend,
   TopBucket,
+  StorageObject,
+  PresignedUrlResponse,
+  UploadUrlResponse,
+  BrowserListResponse,
 } from "./types";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
@@ -133,6 +139,22 @@ export const accessKeysApi = {
   
   getBySystemId: (systemId: string) =>
     fetchApi<AccessKey[]>(`/api/v1/systems/${systemId}/keys`),
+  
+  create: (data: CreateAccessKeyInput) =>
+    fetchApi<CreateAccessKeyResponse>("/api/v1/keys", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  
+  revoke: (id: string) =>
+    fetchApi<void>(`/api/v1/keys/${id}/revoke`, {
+      method: "POST",
+    }),
+  
+  delete: (id: string) =>
+    fetchApi<void>(`/api/v1/keys/${id}`, {
+      method: "DELETE",
+    }),
 };
 
 // Audit Logs API
@@ -151,6 +173,51 @@ export const auditLogsApi = {
     const query = searchParams.toString();
     return fetchApi<AuditLog[]>(`/api/v1/audit-logs${query ? `?${query}` : ""}`);
   },
+};
+
+// Object Browser API
+export const browserApi = {
+  listObjects: (bucket: string, prefix?: string, continuationToken?: string) => {
+    const searchParams = new URLSearchParams();
+    searchParams.append("bucket", bucket);
+    if (prefix) searchParams.append("prefix", prefix);
+    if (continuationToken) searchParams.append("continuationToken", continuationToken);
+    return fetchApi<BrowserListResponse>(`/api/v1/browser/list?${searchParams.toString()}`);
+  },
+  
+  getPresignedDownloadUrl: (bucket: string, key: string, expiresIn?: number) => {
+    const searchParams = new URLSearchParams();
+    searchParams.append("bucket", bucket);
+    searchParams.append("key", key);
+    if (expiresIn) searchParams.append("expiresIn", String(expiresIn));
+    return fetchApi<PresignedUrlResponse>(`/api/v1/browser/download-url?${searchParams.toString()}`);
+  },
+  
+  getPresignedUploadUrl: (bucket: string, key: string, contentType?: string) => {
+    const searchParams = new URLSearchParams();
+    searchParams.append("bucket", bucket);
+    searchParams.append("key", key);
+    if (contentType) searchParams.append("contentType", contentType);
+    return fetchApi<UploadUrlResponse>(`/api/v1/browser/upload-url?${searchParams.toString()}`);
+  },
+  
+  deleteObject: (bucket: string, key: string) =>
+    fetchApi<void>(`/api/v1/browser/delete`, {
+      method: "POST",
+      body: JSON.stringify({ bucket, key }),
+    }),
+  
+  deleteObjects: (bucket: string, keys: string[]) =>
+    fetchApi<void>(`/api/v1/browser/delete-batch`, {
+      method: "POST",
+      body: JSON.stringify({ bucket, keys }),
+    }),
+  
+  createFolder: (bucket: string, prefix: string) =>
+    fetchApi<void>(`/api/v1/browser/create-folder`, {
+      method: "POST",
+      body: JSON.stringify({ bucket, prefix }),
+    }),
 };
 
 export { ApiError };
