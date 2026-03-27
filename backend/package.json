@@ -26,16 +26,5 @@
     "ts-jest": "^29.3.0",
     "ts-node": "^10.9.0",
     "typescript": "^5.7.0"
-  },
-  "jest": {
-    "moduleFileExtensions": ["js", "json", "ts"],
-    "rootDir": "src",
-    "testRegex": ".*\\.spec\\.ts$",
-    "transform": {
-      "^.+\\.ts$": "ts-jest"
-    },
-    "collectCoverageFrom": ["**/*.ts", "!**/*.spec.ts", "!**/*.module.ts"],
-    "coverageDirectory": "../coverage",
-    "testEnvironment": "node"
   }
 }
