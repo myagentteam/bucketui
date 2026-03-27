@@ -8,6 +8,7 @@ import { AppService } from './app.service';
 import { getTypeOrmModuleOptions } from './database/typeorm.config';
 import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
+import { BrowserModule } from './modules/browser/browser.module';
 import { BucketsModule } from './modules/buckets/buckets.module';
 import { KeysModule } from './modules/keys/keys.module';
 import { MinioModule } from './modules/minio/minio.module';
@@ -33,6 +34,7 @@ import { TenantsModule } from './modules/tenants/tenants.module';
     TenantsModule,
     BucketsModule,
     KeysModule,
+    BrowserModule,
     AuditModule,
     MinioModule,
   ],
