@@ -62,6 +62,23 @@ export interface AccessKey {
   createdAt: string;
 }
 
+export interface CreateAccessKeyInput {
+  description: string;
+  systemId?: string;
+  tenantId?: string;
+  permission: "admin" | "read_write" | "read_only";
+}
+
+export interface CreateAccessKeyResponse {
+  id: string;
+  accessKey: string;
+  secretKey: string;
+  description: string;
+  permission: string;
+  status: string;
+  createdAt: string;
+}
+
 // Audit Log types
 export interface AuditLog {
   id: string;
@@ -99,4 +116,32 @@ export interface TopBucket {
   tenantName?: string;
   sizeBytes: number;
   objectCount: number;
+}
+
+// Object Browser types
+export interface StorageObject {
+  key: string;
+  name: string;
+  type: "folder" | "file";
+  size?: number;
+  lastModified: string;
+  etag?: string;
+  contentType?: string;
+}
+
+export interface PresignedUrlResponse {
+  url: string;
+  expiresIn: number;
+}
+
+export interface UploadUrlResponse {
+  uploadUrl: string;
+  key: string;
+}
+
+export interface BrowserListResponse {
+  objects: StorageObject[];
+  prefixes: string[]; // Folder paths
+  isTruncated: boolean;
+  nextContinuationToken?: string;
 }
