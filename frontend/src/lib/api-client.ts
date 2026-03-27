@@ -220,4 +220,24 @@ export const browserApi = {
     }),
 };
 
+// Tenant-specific API (for Tenant Portal)
+export const tenantApi = {
+  getUsage: () => fetchApi<any>("/api/v1/tenant/usage"),
+  
+  getKeys: () => fetchApi<AccessKey[]>("/api/v1/tenant/keys"),
+  
+  createKey: (data: { description?: string }) =>
+    fetchApi<CreateAccessKeyResponse>("/api/v1/tenant/keys", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  
+  deleteKey: (id: string) =>
+    fetchApi<void>(`/api/v1/tenant/keys/${id}`, {
+      method: "DELETE",
+    }),
+
+  getBuckets: () => fetchApi<Bucket[]>("/api/v1/tenant/buckets"),
+};
+
 export { ApiError };
